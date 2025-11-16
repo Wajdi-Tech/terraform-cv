@@ -1,0 +1,83 @@
+---
+- hosts: servers
+  become: yes
+  vars:
+    terraform_dir: /home/vagrant/terraform-cv
+    # si tu veux changer l'image, modifie ici
+    docker_image: "wajditech/cv-onepage:latest"
+    # port du container à l'intérieur de la VM (Vagrant forward maps to host)
+    container_port: 80
+
+  tasks:
+    - name: Update apt and install basic packages
+      apt:
+        name: [ "curl", "gnupg", "software-properties-common", "docker.io" ]
+        state: present
+        update_cache: yes
+
+    - name: Add HashiCorp GPG key
+      apt_key:
+        url: https://apt.releases.hashicorp.com/gpg
+        state: present
+
+    - name: Add HashiCorp repository
+      apt_repository:
+        repo: "deb [arch=amd64] https://apt.releases.hashicorp.com {{ ansible_distribution_release }} main"
+        state: present
+
+    - name: Update apt cache (after adding HashiCorp)
+      apt:
+        update_cache: yes
+
+    - name: Install Terraform
+      apt:
+        name: terraform
+        state: present
+
+    - name: Ensure terraform directory exists
+      file:
+        path: "{{ terraform_dir }}"
+        state: directory
+        owner: vagrant
+        group: vagrant
+        mode: '0755'
+
+    - name: Copy local terraform files to remote (force overwrite)
+      copy:
+        src: ./terraform-vm/
+        dest: "{{ terraform_dir }}/"
+        owner: vagrant
+        group: vagrant
+        mode: '0644'
+        force: yes
+
+    - name: Replace docker_image variable in vars.tf on remote
+      replace:
+        path: "{{ terraform_dir }}/vars.tf"
+        regexp: 'default = ".*"'
+        replace: 'default = "{{ docker_image }}"'
+
+    - name: Terraform init (upgrade providers)
+      shell: terraform init -upgrade
+      args:
+        chdir: "{{ terraform_dir }}"
+
+    - name: Terraform apply (create container)
+      shell: terraform apply -auto-approve -var "external_port={{ container_port }}"
+      args:
+        chdir: "{{ terraform_dir }}"
+
+    - name: Wait briefly for container to start
+      wait_for:
+        timeout: 5
+
+    - name: Show docker ps (for debug)
+      shell: |
+        docker ps --format 'table {% raw %}{{.Names}}{% endraw %}\t{% raw %}{{.Image}}{% endraw %}\t{% raw %}{{.Status}}{% endraw %}'
+      register: docker_ps
+      changed_when: false
+
+    - name: Print docker ps result
+      debug:
+        var: docker_ps.stdout_lines
+
